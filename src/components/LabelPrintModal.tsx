@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
+import { printHtml } from "tauri-plugin-printer-v2";
 
 type SupplementOption =
   | "Aucun"
@@ -20,11 +21,12 @@ export default function LabelPrintModal() {
   const [location, setLocation] = useState("");
   const [noBarcode, setNoBarcode] = useState(false);
   const [showPrice, setShowPrice] = useState(true);
+  const [ticketWidth, setTicketWidth] = useState(47.5);
+  const [ticketHeight, setTicketHeight] = useState(30);
   const [toast, setToast] = useState<string | null>(null);
-  const stockCount = 2;
+
 
   const barcodeRef = useRef<HTMLCanvasElement>(null);
-  const barcodePrintRefs = useRef<(HTMLCanvasElement | null)[]>([]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -41,15 +43,101 @@ export default function LabelPrintModal() {
     setSupplement("Aucun");
     setLocation("");
     setNoBarcode(false);
+    setTicketWidth(47.5);
+    setTicketHeight(30);
     showToast("Champs réinitialisés (F9)");
   };
 
-  const handlePrint = () => {
+  const handlePrint = async () => {
     if (!barcode && !noBarcode) {
       showToast("Veuillez saisir un Code à Barre");
       return;
     }
-    window.print();
+
+    let barcodeImgHtml = "";
+    if (!noBarcode && barcodeRef.current) {
+      try {
+        const clean = barcode.replace(/-/g, "");
+        JsBarcode(barcodeRef.current, clean || barcode, {
+          format: "CODE128",
+          width: 1.8,
+          height: 55,
+          displayValue: false,
+          margin: 0,
+          background: "#ffffff",
+          lineColor: "#111827",
+        });
+        barcodeImgHtml = `<img src="${barcodeRef.current.toDataURL("image/png")}" style="width:100%;max-height:18mm;" />`;
+      } catch {
+        barcodeImgHtml = "";
+      }
+    }
+
+    const barcodeText = barcode || "---";
+    const displayText =
+      labelTitle.trim() ||
+      designation.substring(0, 28) ||
+      "NS-SILENT BLOC TRIANGLE";
+
+    const priceHtml =
+      showPrice && salePrice
+        ? `<div style="font-size:7px;font-weight:bold;margin-top:1px;">${salePrice} TND</div>`
+        : "";
+
+    const locationHtml = location
+      ? `<div style="font-size:6px;font-family:monospace;color:#92400e;margin-top:1px;">${location}</div>`
+      : "";
+
+    const supplementHtml =
+      supplement !== "Aucun"
+        ? `<div style="font-size:6px;color:#2563eb;margin-top:1px;">${supplement}</div>`
+        : "";
+
+    const barcodeArea = noBarcode
+      ? `<div style="font-size:7px;color:#9ca3af;height:15mm;display:flex;align-items:center;justify-content:center;">Sans code</div>`
+      : barcodeImgHtml;
+
+    const html = `<!DOCTYPE html>
+<html><head></head><body style="margin:0;padding:0;">
+      <div style="
+        width:${ticketWidth}mm;
+        height:${ticketHeight}mm;
+        padding:2mm;
+        background:#fff;
+        display:flex;
+        flex-direction:column;
+        align-items:center;
+        justify-content:center;
+        text-align:center;
+        box-sizing:border-box;
+        font-family:Arial,sans-serif;
+      ">
+        ${barcodeArea}
+        <div style="font-family:'Courier New',monospace;font-size:6px;letter-spacing:0.1em;font-weight:600;margin-top:1px;">
+          ${barcodeText}
+        </div>
+        <div style="font-size:6px;font-weight:500;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">
+          ${displayText}
+        </div>
+        ${priceHtml}
+        ${locationHtml}
+        ${supplementHtml}
+      </div>
+</body></html>
+    `;
+
+    try {
+      await printHtml({
+        html,
+        printerId: "Intermec PC23d (203 dpi)",
+        pageWidth: ticketWidth,
+        pageHeight: ticketHeight,
+        copies,
+      });
+      showToast(`${copies} ticket(s) envoyé(s) à l'imprimante`);
+    } catch (err) {
+      showToast(`Erreur: ${String(err)}`);
+    }
   };
 
   // const handleClose = async () => {
@@ -81,25 +169,6 @@ export default function LabelPrintModal() {
       // fallback to CSS lines if invalid
     }
   }, [barcode, noBarcode]);
-
-  // Also render for print area (hidden, used for @media print via canvas duplication)
-  useEffect(() => {
-    barcodePrintRefs.current.forEach((c) => {
-      if (!c || noBarcode || !barcode) return;
-      try {
-        const clean = barcode.replace(/-/g, "");
-        JsBarcode(c, clean || barcode, {
-          format: "CODE128",
-          width: 1.6,
-          height: 40,
-          displayValue: false,
-          margin: 0,
-          background: "#ffffff",
-          lineColor: "#111827",
-        });
-      } catch {}
-    });
-  }, [barcode, noBarcode, copies]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -431,37 +500,6 @@ export default function LabelPrintModal() {
           </div>
         </footer>
       </main>
-
-      {/* Print-only area: renders N copies for @media print */}
-      <div id="print-area" className="hidden print:flex">
-        {Array.from({ length: copies }).map((_, i) => (
-          <div
-            key={i}
-            className="w-[50mm] h-[30mm] border border-black/10 p-2 bg-white flex flex-col items-center justify-center text-center"
-          >
-            {!noBarcode && barcode ? (
-              <canvas
-                ref={(el) => {
-                  barcodePrintRefs.current[i] = el;
-                }}
-                className="w-full"
-              />
-            ) : (
-              <div className="text-[8px] text-slate-400">Sans code</div>
-            )}
-            <div className="font-mono text-[7px] tracking-widest font-semibold mt-1">
-              {barcode || "—"}
-            </div>
-            <div className="text-[7px] font-medium truncate w-full">
-              {previewText}
-            </div>
-            {showPrice && salePrice && (
-              <div className="text-[7px] font-bold">{salePrice} TND</div>
-            )}
-            {location && <div className="text-[6px] font-mono">{location}</div>}
-          </div>
-        ))}
-      </div>
     </div>
   );
 }
