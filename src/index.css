@@ -1,0 +1,71 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Libre+Barcode+39+Text&family=Libre+Barcode+128&family=JetBrains+Mono:wght@400;600&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Custom barcode styling simulation */
+.barcode-lines {
+  background: repeating-linear-gradient(
+    90deg,
+    #111827 0px,
+    #111827 2px,
+    transparent 2px,
+    transparent 4px,
+    #111827 4px,
+    #111827 7px,
+    transparent 7px,
+    transparent 8px,
+    #111827 8px,
+    #111827 12px,
+    transparent 12px,
+    transparent 15px,
+    #111827 15px,
+    #111827 16px,
+    transparent 16px,
+    transparent 19px,
+    #111827 19px,
+    #111827 23px,
+    transparent 23px,
+    transparent 24px,
+    #111827 24px,
+    #111827 26px,
+    transparent 26px,
+    transparent 30px
+  );
+}
+
+/* Hide default spin buttons for sleek custom look */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+input[type="number"] {
+  -moz-appearance: textfield;
+}
+
+/* Print: only label canvas */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #print-area,
+  #print-area * {
+    visibility: visible;
+  }
+  #print-area {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: center;
+    padding: 10mm;
+  }
+  .no-print {
+    display: none !important;
+  }
+}
