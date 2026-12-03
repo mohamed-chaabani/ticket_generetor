@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import JsBarcode from "jsbarcode";
-import { printHtml } from "tauri-plugin-printer-v2";
+import { printHtml, getPrinters, getPrinterByName, getJobs, removeJob } from "tauri-plugin-printer-v2";
 
 type SupplementOption =
   | "Aucun"
@@ -13,7 +13,6 @@ export default function LabelPrintModal() {
   const [designation, setDesignation] = useState(
     "NS-SILENT BLOC TRIANGLE CENTR-NISSAN QASHQAI",
   );
-  const [barcode, setBarcode] = useState("0-52-17-0830");
   const [salePrice, setSalePrice] = useState("43.832");
   const [labelTitle, setLabelTitle] = useState("");
   const [copies, setCopies] = useState(1);
@@ -24,18 +23,28 @@ export default function LabelPrintModal() {
   const [ticketWidth, setTicketWidth] = useState(47.5);
   const [ticketHeight, setTicketHeight] = useState(30);
   const [toast, setToast] = useState<string | null>(null);
+  const [printers, setPrinters] = useState<string[]>([]);
+  const [selectedPrinter, setSelectedPrinter] = useState(
+    () => localStorage.getItem("selectedPrinter") || "",
+  );
 
 
   const barcodeRef = useRef<HTMLCanvasElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const showToast = (msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(msg);
-    setTimeout(() => setToast(null), 2500);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 2500);
   };
 
   const handleReset = () => {
     setReference("");
-    setBarcode("");
     setDesignation("");
     setLabelTitle("");
     setSalePrice("");
@@ -49,7 +58,7 @@ export default function LabelPrintModal() {
   };
 
   const handlePrint = async () => {
-    if (!barcode && !noBarcode) {
+    if (!reference && !noBarcode) {
       showToast("Veuillez saisir un Code à Barre");
       return;
     }
@@ -57,8 +66,8 @@ export default function LabelPrintModal() {
     let barcodeImgHtml = "";
     if (!noBarcode && barcodeRef.current) {
       try {
-        const clean = barcode.replace(/-/g, "");
-        JsBarcode(barcodeRef.current, clean || barcode, {
+        const clean = reference.replace(/-/g, "");
+        JsBarcode(barcodeRef.current, clean || reference, {
           format: "CODE128",
           width: 1.8,
           height: 55,
@@ -73,7 +82,6 @@ export default function LabelPrintModal() {
       }
     }
 
-    const barcodeText = barcode || "---";
     const displayText =
       labelTitle.trim() ||
       designation.substring(0, 28) ||
@@ -81,20 +89,20 @@ export default function LabelPrintModal() {
 
     const priceHtml =
       showPrice && salePrice
-        ? `<div style="font-size:7px;font-weight:bold;margin-top:1px;">${salePrice} TND</div>`
+        ? `<div style="font-size:10px;font-weight:bold;margin-top:1px;">${salePrice} TND</div>`
         : "";
 
     const locationHtml = location
-      ? `<div style="font-size:6px;font-family:monospace;color:#92400e;margin-top:1px;">${location}</div>`
+      ? `<div style="font-size:7px;font-family:monospace;color:#92400e;margin-top:1px;">${location}</div>`
       : "";
 
     const supplementHtml =
       supplement !== "Aucun"
-        ? `<div style="font-size:6px;color:#2563eb;margin-top:1px;">${supplement}</div>`
+        ? `<div style="font-size:7px;color:#2563eb;margin-top:1px;">${supplement}</div>`
         : "";
 
     const barcodeArea = noBarcode
-      ? `<div style="font-size:7px;color:#9ca3af;height:15mm;display:flex;align-items:center;justify-content:center;">Sans code</div>`
+      ? `<div style="font-size:9px;color:#9ca3af;height:15mm;display:flex;align-items:center;justify-content:center;">Sans code</div>`
       : barcodeImgHtml;
 
     const html = `<!DOCTYPE html>
@@ -113,10 +121,10 @@ export default function LabelPrintModal() {
         font-family:Arial,sans-serif;
       ">
         ${barcodeArea}
-        <div style="font-family:'Courier New',monospace;font-size:6px;letter-spacing:0.1em;font-weight:600;margin-top:1px;">
-          ${barcodeText}
+        <div style="font-family:'Courier New',monospace;font-size:8px;letter-spacing:0.1em;font-weight:600;margin-top:1px;">
+          ${reference || ""}
         </div>
-        <div style="font-size:6px;font-weight:500;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">
+        <div style="font-size:10px;font-weight:500;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">
           ${displayText}
         </div>
         ${priceHtml}
@@ -127,14 +135,96 @@ export default function LabelPrintModal() {
     `;
 
     try {
+      if (selectedPrinter) {
+        try {
+          const info = await getPrinterByName(selectedPrinter);
+          const status = (info.printerStatus || []).join(" ").toLowerCase();
+          if (
+            status.includes("paused") ||
+            status.includes("offline") ||
+            status.includes("error") ||
+            status.includes("pend") ||
+            status.includes("busy")
+          ) {
+            showToast(`Imprimante ${selectedPrinter}: ${info.printerStatus.join(", ") || "indisponible"}`);
+            return;
+          }
+        } catch {
+          // printer not found — fall through and let printHtml report
+        }
+
+        try {
+          const existing = await getJobs(selectedPrinter);
+          const stale = existing.filter((j) => {
+            const s = (j.jobStatus || []).join(" ").toLowerCase();
+            return !s.includes("complete");
+          });
+          for (const j of stale) {
+            try {
+              await removeJob(selectedPrinter, String(j.id));
+            } catch {
+              // skip job that cannot be removed
+            }
+          }
+          if (stale.length > 0) {
+            showToast(`${stale.length} job(s) bloqué(s) supprimé(s)`);
+            await new Promise((r) => setTimeout(r, 400));
+          }
+        } catch {
+          // cleanup best-effort only
+        }
+      }
+
+      let knownIds: Set<number>;
+      try {
+        knownIds = new Set((await getJobs(selectedPrinter || "")).map((j) => j.id));
+      } catch {
+        knownIds = new Set();
+      }
+
       await printHtml({
         html,
-        printerId: "Intermec PC23d (203 dpi)",
+        printerId: selectedPrinter || undefined,
         pageWidth: ticketWidth,
         pageHeight: ticketHeight,
+        margin: { top: 0, bottom: 0, left: 0, right: 0, unit: "mm" },
         copies,
       });
-      showToast(`${copies} ticket(s) envoyé(s) à l'imprimante`);
+
+      if (!selectedPrinter) {
+        showToast(`${copies} ticket(s) envoyé(s) à l'imprimante`);
+        return;
+      }
+
+      // Poll the queue: spooler registration is async and fast jobs
+      // complete (and get removed) within the first few hundred ms.
+      const deadline = Date.now() + 1500;
+      let newJobIds: number[] = [];
+      let allComplete = false;
+      while (Date.now() < deadline) {
+        try {
+          const jobs = await getJobs(selectedPrinter);
+          newJobIds = jobs.filter((j) => !knownIds.has(j.id)).map((j) => j.id);
+          if (newJobIds.length > 0) {
+            const fresh = jobs.filter((j) => newJobIds.includes(j.id));
+            allComplete = fresh.every((j) =>
+              (j.jobStatus || []).join(" ").toLowerCase().includes("complete"),
+            );
+            if (allComplete) break;
+          }
+        } catch {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+
+      if (newJobIds.length === 0) {
+        showToast("Envoyé mais aucun job détecté dans la file — vérifier l'imprimante");
+      } else if (allComplete) {
+        showToast(`✅ ${copies} ticket(s) imprimé(s)`);
+      } else {
+        showToast(`${copies} ticket(s) en file (job N°${newJobIds.join(", ")})`);
+      }
     } catch (err) {
       showToast(`Erreur: ${String(err)}`);
     }
@@ -152,11 +242,11 @@ export default function LabelPrintModal() {
 
   // Render barcode with JsBarcode whenever value changes
   useEffect(() => {
-    if (noBarcode || !barcodeRef.current || !barcode) return;
+    if (noBarcode || !barcodeRef.current || !reference) return;
     try {
       // JsBarcode expects clean string without dashes for CODE128, we keep as is but remove dashes for rendering
-      const clean = barcode.replace(/-/g, "");
-      JsBarcode(barcodeRef.current, clean || barcode, {
+      const clean = reference.replace(/-/g, "");
+      JsBarcode(barcodeRef.current, clean || reference, {
         format: "CODE128",
         width: 1.8,
         height: 55,
@@ -168,7 +258,14 @@ export default function LabelPrintModal() {
     } catch {
       // fallback to CSS lines if invalid
     }
-  }, [barcode, noBarcode]);
+  }, [reference, noBarcode]);
+
+  // Disable right-click context menu
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => e.preventDefault();
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -180,6 +277,22 @@ export default function LabelPrintModal() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
+  // Fetch available printers on mount
+  useEffect(() => {
+    getPrinters()
+      .then((list) => {
+        const names = list.map((p) => p.name);
+        setPrinters(names);
+        const saved = localStorage.getItem("selectedPrinter");
+        if (saved) {
+          setSelectedPrinter(saved);
+        } else if (names.length > 0) {
+          setSelectedPrinter(names[0]);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const previewText =
@@ -262,8 +375,25 @@ export default function LabelPrintModal() {
                     <input
                       id="sale-price"
                       type="text"
+                      inputMode="decimal"
                       value={salePrice}
-                      onChange={(e) => setSalePrice(e.target.value)}
+                      onChange={(e) => {
+                        const v = e.target.value.replace(/[^0-9.]/g, "");
+                        if (v.split(".").length <= 2) setSalePrice(v);
+                      }}
+                      onKeyDown={(e) => {
+                        if (!/[0-9.]/.test(e.key) && !["Backspace", "Delete", "Tab", "ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) {
+                          e.preventDefault();
+                        }
+                        if (e.key === "." && salePrice.includes(".")) {
+                          e.preventDefault();
+                        }
+                      }}
+                      onPaste={(e) => {
+                        e.preventDefault();
+                        const v = (e.clipboardData.getData("text") || "").replace(/[^0-9.]/g, "");
+                        if (v.split(".").length <= 2) setSalePrice(v);
+                      }}
                       className="block w-full font-mono text-sm font-medium rounded-md border-slate-300 pr-12 focus:ring-2 focus:ring-blue-600 focus:border-blue-600 py-2 px-3 text-slate-900"
                     />
                     <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-3">
@@ -412,7 +542,7 @@ export default function LabelPrintModal() {
                     className={`w-full bg-white border border-slate-900/10 p-3 rounded flex flex-col items-center shadow-sm transition h-[150px] ${noBarcode ? "opacity-30 grayscale" : ""}`}
                   >
                     {!noBarcode ? (
-                      barcode ? (
+                      reference ? (
                         <canvas ref={barcodeRef} className="max-w-full" />
                       ) : (
                         <div className="w-full h-14 barcode-lines rounded-sm" />
@@ -422,14 +552,16 @@ export default function LabelPrintModal() {
                         Sans code
                       </div>
                     )}
-                    <div className="mt-1.5 font-mono text-xs tracking-widest font-semibold text-slate-800">
-                      {barcode || "—"}
-                    </div>
-                    <div className="text-[10px] text-slate-500 font-medium truncate max-w-[200px] mt-0.5">
+                    {reference && (
+                      <div className="mt-1.5 font-mono text-xs tracking-widest font-semibold text-slate-800">
+                        {reference}
+                      </div>
+                    )}
+                    <div className="text-[12px] text-slate-500 font-medium truncate max-w-[200px] mt-0.5">
                       {previewText}
                     </div>
                     {showPrice && salePrice && (
-                      <div className="text-[10px] font-bold text-slate-700 mt-0.5">
+                      <div className="text-[12px] font-bold text-slate-700 mt-0.5">
                         {salePrice} TND
                       </div>
                     )}
@@ -497,6 +629,24 @@ export default function LabelPrintModal() {
               </svg>
               Imprimer
             </button>
+            <select
+              value={selectedPrinter}
+              onChange={(e) => {
+                setSelectedPrinter(e.target.value);
+                localStorage.setItem("selectedPrinter", e.target.value);
+              }}
+              className="block rounded-md border-slate-300 text-xs font-medium focus:ring-blue-600 focus:border-blue-600 py-2 pl-2.5 pr-8 bg-white shadow-sm max-w-[220px] truncate"
+              title={selectedPrinter || "Sélectionner une imprimante"}
+            >
+              {printers.length === 0 && (
+                <option value="">Aucune imprimante</option>
+              )}
+              {printers.map((name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ))}
+            </select>
           </div>
         </footer>
       </main>
